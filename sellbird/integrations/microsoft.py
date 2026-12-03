@@ -49,7 +49,9 @@ from sellbird.integrations.mail_provider import (
     missing_token_text,
     save_if_signed_in_as,
 )
-from sellbird.integrations.signature import SignatureError, load_signature, render_html
+from sellbird.integrations.signature import (
+    SignatureError, footer_box_lines, load_signature, render_html,
+)
 
 logger = logging.getLogger("sellbird.microsoft")
 
@@ -286,10 +288,11 @@ class MicrosoftProvider(MailProvider):
             sig = load_signature(self.config)
         except SignatureError as e:
             return SendResult(ok=False, error=f"signature: {e}"[:300])
+        footer = footer_box_lines(self.config, body)
         content = {
             "subject": subject,
-            "body": ({"contentType": "HTML", "content": render_html(body, sig)} if sig
-                     else {"contentType": "Text", "content": body}),
+            "body": ({"contentType": "HTML", "content": render_html(body, sig, footer)}
+                     if sig or footer else {"contentType": "Text", "content": body}),
             "toRecipients": [{"emailAddress": {"address": to_email}}],
         }
         draft = None

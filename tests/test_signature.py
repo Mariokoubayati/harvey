@@ -181,6 +181,98 @@ def test_mime_without_signature_is_plain_text():
     assert msg.get_content_type() == "text/plain"
 
 
+# ── the footer box (compliance.footer_style) ──
+
+ADDRESS = "1 Example Street, Springfield, EX 00000"
+OPT_OUT = "Not interested? Just let me know and I won't email you again."
+
+
+def box_config(style="box", **settings):
+    from sellbird.config import ComplianceConfig
+    cfg = config(**settings)
+    cfg.compliance = ComplianceConfig(postal_address=ADDRESS, opt_out_line=OPT_OUT,
+                                      footer_style=style)
+    return cfg
+
+
+def cold_body():
+    return f"Hi Jane.\n\nSaw your site.\n\n{ADDRESS}\n{OPT_OUT}"
+
+
+def test_footer_style_is_plain_unless_box_is_asked_for():
+    from sellbird.config import ComplianceConfig
+    assert ComplianceConfig().footer_style == "plain"
+    assert ComplianceConfig(footer_style=" Box ").footer_style == "box"
+    with pytest.raises(ValidationError):
+        ComplianceConfig(footer_style="fancy")
+
+
+def test_box_lines_only_for_a_cold_email_in_box_style():
+    assert signature.footer_box_lines(box_config(), cold_body()) == [ADDRESS, OPT_OUT]
+    assert signature.footer_box_lines(box_config("plain"), cold_body()) == []
+    # A reply has no footer, so there's nothing to box.
+    assert signature.footer_box_lines(box_config(), "Hi Jane.\n\nThanks!") == []
+    # A config from before the setting existed.
+    assert signature.footer_box_lines(config(), cold_body()) == []
+
+
+def test_the_footer_is_drawn_once_in_a_box_with_the_same_words():
+    out = render_html(cold_body(), None, [ADDRESS, OPT_OUT])
+
+    assert out.count(ADDRESS) == 1 and out.count("won&#x27;t email you again") + out.count("won't email you again") == 1
+    assert "background:#f3f4f6" in out and "<table" in out
+    assert out.index("Saw your site.") < out.index(ADDRESS)
+    assert "cid:" not in out and "<img" not in out
+    # The box adds no link of its own.
+    assert "<a " not in out
+
+
+def test_the_footer_is_escaped_and_not_made_clickable():
+    lines = ["A & B <Ltd>, see https://evil.example", OPT_OUT]
+    out = render_html(f"Hi.\n\n" + "\n".join(lines), None, lines)
+
+    assert "A &amp; B &lt;Ltd&gt;" in out and "<a " not in out
+
+
+def test_a_body_that_does_not_end_with_the_footer_is_left_as_text():
+    out = render_html("Hi Jane.\n\nThanks!", None, [ADDRESS, OPT_OUT])
+    assert "<table" not in out and "Thanks!" in out
+
+
+def test_logo_comes_before_the_box(logo):
+    sig = load_signature(config(logo=str(logo)))
+    out = render_html(cold_body(), sig, [ADDRESS, OPT_OUT])
+    assert out.index("Saw your site.") < out.index("cid:") < out.index(ADDRESS)
+
+
+def test_mime_with_only_a_footer_box_has_html_and_no_image():
+    msg = EmailMessage()
+    set_body(msg, cold_body(), None, [ADDRESS, OPT_OUT])
+    parsed = email.message_from_bytes(msg.as_bytes(), policy=email.policy.default)
+
+    assert parsed.get_content_type() == "multipart/alternative"
+    plain, html_part = parsed.get_payload()
+    assert plain.get_content().strip() == cold_body()      # the text is unchanged
+    assert "<table" in html_part.get_content()
+
+
+@pytest.mark.asyncio
+async def test_gmail_sends_the_footer_box_without_a_logo():
+    import base64
+    from sellbird.integrations import gmail
+    cfg = box_config()
+    cfg.persona = SimpleNamespace(name="Sam", email="sam@sender.example", company="Acme")
+    p = gmail.GmailProvider(cfg, SimpleNamespace())
+    p._request = AsyncMock(side_effect=[{"id": "g1", "threadId": "t1"}, None])
+
+    assert (await p.send_email("jane@acme.example", "hi", cold_body())).ok
+
+    raw = p._request.call_args_list[0].kwargs["json"]["raw"]
+    parsed = email.message_from_bytes(base64.urlsafe_b64decode(raw), policy=email.policy.default)
+    assert parsed.get_content_type() == "multipart/alternative"
+    assert "<table" in parsed.get_payload()[1].get_content()
+
+
 @pytest.mark.asyncio
 async def test_smtp_sends_the_signed_message(logo, monkeypatch):
     from sellbird.integrations import smtp_mail

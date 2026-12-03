@@ -40,7 +40,9 @@ from sellbird.integrations.mail_provider import (
     missing_token_text,
     save_if_signed_in_as,
 )
-from sellbird.integrations.signature import SignatureError, load_signature, set_body
+from sellbird.integrations.signature import (
+    SignatureError, footer_box_lines, load_signature, set_body,
+)
 
 logger = logging.getLogger("sellbird.gmail")
 
@@ -286,7 +288,7 @@ class GmailProvider(MailProvider):
         if in_reply_to:
             msg["In-Reply-To"] = in_reply_to
             msg["References"] = in_reply_to
-        set_body(msg, body, sig)
+        set_body(msg, body, sig, footer_box_lines(self.config, body))
 
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
         payload: dict = {"raw": raw}

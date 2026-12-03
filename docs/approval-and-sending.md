@@ -32,6 +32,14 @@ channels:
       link: "https://yourdomain.example"
 ```
 
+**The address and opt-out line in a box.** Cold email ends with your postal address and opt-out line as plain text. Set `compliance.footer_style: "box"` and the email goes out as HTML (with the same plain text alongside on Gmail and SMTP) and those two lines sit in a small grey box with muted, smaller type, like the footer of a product newsletter. The words don't change, no link is added, and replies never get a footer. It combines with a logo: text, logo, then the box. The same deliverability caution as a logo applies. Gmail, Microsoft and SMTP only.
+
+```yaml
+compliance:
+  postal_address: "1 Example Street, Springfield, EX 00000"
+  footer_style: "box"
+```
+
 ### Approval or autopilot
 
 Sellbird has two sending modes. The dashboard shows which one you're in at the

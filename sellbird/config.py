@@ -547,6 +547,11 @@ class ComplianceConfig(BaseModel):
     # Any wording that tells people they can opt out by replying. "" leaves it
     # off (and sellbird warns).
     opt_out_line: str = DEFAULT_OPT_OUT_LINE
+    # "plain" (default): the address and opt-out line are plain text lines
+    # under the email. "box": the email goes out as HTML and those same lines
+    # sit in a small, muted grey box (see sellbird/integrations/signature.py).
+    # Gmail, Microsoft and SMTP only; the words never change.
+    footer_style: str = "plain"
     # Companies this operator will never email: competitors, existing
     # customers, anyone under a legal hold, a partner you agreed not to
     # approach. An entry is an address ("jane@acme.example") or a domain
@@ -559,6 +564,14 @@ class ComplianceConfig(BaseModel):
     @classmethod
     def _blank_is_empty(cls, v):
         return "" if v is None else v
+
+    @field_validator("footer_style", mode="before")
+    @classmethod
+    def _known_footer_style(cls, v):
+        v = (str(v) if v is not None else "plain").strip().lower() or "plain"
+        if v not in ("plain", "box"):
+            raise ValueError("footer_style must be plain or box.")
+        return v
 
     @field_validator("do_not_contact", mode="before")
     @classmethod

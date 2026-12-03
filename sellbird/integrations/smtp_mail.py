@@ -32,7 +32,9 @@ from sellbird.integrations.mail_provider import (
     identity_from_config,
     looks_like_bounce,
 )
-from sellbird.integrations.signature import SignatureError, load_signature, set_body
+from sellbird.integrations.signature import (
+    SignatureError, footer_box_lines, load_signature, set_body,
+)
 
 _AUTO_REPLY_HEADERS = ("Auto-Submitted", "X-Autoreply", "X-Autorespond", "X-Autoresponse",
                        "Precedence")
@@ -121,7 +123,7 @@ class SmtpImapProvider(MailProvider):
         if in_reply_to:
             msg["In-Reply-To"] = in_reply_to
             msg["References"] = in_reply_to
-        set_body(msg, body, sig)
+        set_body(msg, body, sig, footer_box_lines(self.config, body))
 
         try:
             await aiosmtplib.send(

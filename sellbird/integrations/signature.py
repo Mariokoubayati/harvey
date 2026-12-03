@@ -110,43 +110,97 @@ def signature_problem(config) -> str:
     return ""
 
 
-def render_html(body: str, sig: Signature) -> str:
-    """The email as HTML: Sellbird's text, then the logo."""
+def footer_box_lines(config, body: str) -> list[str]:
+    """The address and opt-out lines to draw as a box under this email, or
+    [] (leave them as plain text). Only when ``compliance.footer_style`` is
+    "box" and the body really ends with those lines, as the sender leaves it
+    for cold email. Replies carry no footer, so they never get a box."""
+    from sellbird.config import compliance_footer_lines, compliance_of
+    if getattr(compliance_of(config), "footer_style", "plain") != "box":
+        return []
+    lines = compliance_footer_lines(config)
+    if lines and _split_footer(body, lines) is not None:
+        return lines
+    return []
+
+
+def _split_footer(body: str, lines: list[str]) -> str | None:
+    """The body without its footer, or None when it doesn't end with it."""
+    text = body.replace("\r\n", "\n").rstrip()
+    footer = "\n".join(lines)
+    if not text.endswith(footer):
+        return None
+    return text[: len(text) - len(footer)].rstrip()
+
+
+def _footer_box(lines: list[str]) -> str:
+    """A small grey box: muted, smaller text, the same words as the plain
+    footer. A table, because Outlook's desktop renderer ignores padding and
+    background on a div. No links are added, so the pre-send gate's view of
+    the email (its text) is still the whole story."""
+    rows = "\n".join(
+        f'<p style="margin:0 0 6px 0">{html.escape(line, quote=False)}</p>' for line in lines
+    )
+    return (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="margin-top:28px"><tr>'
+        '<td bgcolor="#f3f4f6" style="background:#f3f4f6;padding:16px 20px;border-radius:4px;'
+        'font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#6b7280">\n'
+        f"{rows}\n</td></tr></table>"
+    )
+
+
+def render_html(body: str, sig: Signature | None, footer: list[str] | tuple[str, ...] = ()) -> str:
+    """The email as HTML: Sellbird's text, then the logo (when there is one),
+    then the footer lines in a box (when ``footer`` is given; the body must
+    end with them, and they're drawn once, in the box)."""
+    box = ""
+    if footer:
+        rest = _split_footer(body, list(footer))
+        if rest is not None:
+            body, box = rest, _footer_box(list(footer))
     paragraphs = [p for p in re.split(r"\n[ \t]*\n", body.replace("\r\n", "\n").strip()) if p.strip()]
     text = "\n".join(
         f'<p style="margin:0 0 1em 0">{_paragraph(p)}</p>' for p in paragraphs
     )
-    height = f' height="{sig.height}"'
-    img = (
-        f'<img src="cid:{sig.content_id}" width="{sig.width}"{height} '
-        f'alt="{html.escape(sig.alt)}" '
-        f'style="display:block;border:0;width:{sig.width}px;height:auto">'
-    )
-    if sig.link:
-        img = f'<a href="{html.escape(sig.link)}">{img}</a>'
-    if sig.direction == "auto":
+    logo = ""
+    if sig is not None:
+        img = (
+            f'<img src="cid:{sig.content_id}" width="{sig.width}" height="{sig.height}" '
+            f'alt="{html.escape(sig.alt)}" '
+            f'style="display:block;border:0;width:{sig.width}px;height:auto">'
+        )
+        if sig.link:
+            img = f'<a href="{html.escape(sig.link)}">{img}</a>'
+        logo = f'<div style="margin-top:1.5em">{img}</div>\n'
+    direction_setting = sig.direction if sig is not None else "auto"
+    if direction_setting == "auto":
         direction = 'dir="auto"'
     else:
         # Outlook's desktop renderer ignores dir="auto" and reads the style.
-        align = "right" if sig.direction == "rtl" else "left"
-        direction = f'dir="{sig.direction}" style="direction:{sig.direction};text-align:{align}"'
+        align = "right" if direction_setting == "rtl" else "left"
+        direction = f'dir="{direction_setting}" style="direction:{direction_setting};text-align:{align}"'
     return (
         '<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n'
         f'<div {direction}>\n'
         '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">\n'
         f"{text}\n"
-        f'<div style="margin-top:1.5em">{img}</div>\n'
+        f"{logo}"
+        f"{box}\n"
         "</div>\n</div>\n</body></html>\n"
     )
 
 
-def set_body(msg: EmailMessage, body: str, sig: Signature | None):
-    """Plain text alone, or with a signature: plain text plus an HTML
-    alternative that carries the logo as an inline image."""
+def set_body(msg: EmailMessage, body: str, sig: Signature | None,
+             footer: list[str] | tuple[str, ...] = ()):
+    """Plain text alone, or HTML as well: plain text plus an HTML alternative
+    carrying the logo as an inline image and/or the footer box."""
     msg.set_content(body)
+    if sig is None and not footer:
+        return
+    msg.add_alternative(render_html(body, sig, footer), subtype="html")
     if sig is None:
         return
-    msg.add_alternative(render_html(body, sig), subtype="html")
     maintype, subtype = sig.mime.split("/")
     msg.get_payload()[-1].add_related(
         sig.data, maintype=maintype, subtype=subtype,

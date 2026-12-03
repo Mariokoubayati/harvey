@@ -7,6 +7,12 @@ minor versions can still change behaviour.
 
 ## [Unreleased]
 
+- **The address and opt-out line in a box.** `compliance.footer_style: "box"`
+  sends cold email as HTML with those two lines in a small, muted grey box
+  instead of plain text. Same words, no added link, replies unchanged, and it
+  works with or without a logo. Off by default (`"plain"`). Gmail, Microsoft
+  and SMTP.
+
 ## [0.5.0] - 2026-11-24
 
 **Your sales team, inside your agent.** Sellbird now lives where you already

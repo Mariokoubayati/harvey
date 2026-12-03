@@ -127,6 +127,11 @@ compliance:
   postal_address: ""
   # Any wording works: Sellbird reads every reply for a request to stop.
   opt_out_line: "Not interested? Just let me know and I won't email you again."
+  # "plain": the two lines above sit as plain text under the email (default).
+  # "box": the email goes out as HTML and they sit in a small grey box, same
+  # words. HTML can cost some deliverability on a new mailbox: warm up first and
+  # test placement. Gmail/Microsoft/SMTP only.
+  footer_style: "plain"
   # Never email these, cold or in reply: competitors, your existing customers,
   # anyone under a legal hold. An entry is an address or a domain, and a domain
   # covers its subdomains ("acme.example" also blocks "mail.acme.example", but
