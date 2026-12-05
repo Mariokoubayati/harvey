@@ -26,7 +26,7 @@ from sellbird.email_style import style_problems, tidy
 from sellbird.humanize import humanize, humanizer_enabled
 from sellbird.integrations.instantly import InstantlyClient
 from sellbird.integrations.mail_provider import (
-    NATIVE_PROVIDERS, get_mail_provider, strip_quoted_reply,
+    NATIVE_PROVIDERS, bounced_addresses, get_mail_provider, is_delay_notice, strip_quoted_reply,
 )
 from sellbird.models.conversation import Conversation, Message
 from sellbird.send_window import recipient_zone
@@ -1333,11 +1333,30 @@ class Handler:
         return complete
 
     async def _handle_bounce(self, msg):
-        """A bounce is a data bug AND a reputation threat. Fix both."""
+        """A bounce is a data bug AND a reputation threat. Fix both.
+
+        Only a failure notice about an email Sellbird sent counts toward the
+        bounce rate. Inboxes also get notices about mail Sellbird never sent
+        (a warmup service's emails, DMARC reports), and "still trying" delay
+        notices that aren't failures; counting those paused sending for
+        nothing.
+        """
+        if is_delay_notice(msg.subject, msg.body):
+            logger.info(f"Handler: delivery delay notice ({msg.subject[:60]}): "
+                        "the mail server is still trying, so it isn't a bounce.")
+            return
         outbox_item = await self.state.find_outbox_by_message_id(msg.in_reply_to)
-        prospect = None
-        if outbox_item:
-            prospect = await self.state.get_prospect(outbox_item["prospect_id"])
+        if not outbox_item:
+            outbox_item = await self.state.find_sent_outbox_to(bounced_addresses(msg))
+        if not outbox_item:
+            logger.info(f"Handler: delivery notice ({msg.subject[:60]}) isn't about "
+                        "an email Sellbird sent; not counted as a bounce.")
+            await self.state.log_action(
+                action_type="bounce_ignored", agent="handler",
+                details={"subject": msg.subject[:120], "reason": "not an email Sellbird sent"},
+            )
+            return
+        prospect = await self.state.get_prospect(outbox_item["prospect_id"])
 
         if prospect:
             await self.state.update_prospect_email(
@@ -1352,9 +1371,10 @@ class Handler:
                 f"cancelled {cancelled} queued email(s)."
             )
         else:
+            await self._suppress(outbox_item["to_email"], "bounced", "bounce")
             logger.warning(
-                f"Handler: bounce received ({msg.subject[:60]}) but couldn't "
-                "match it to a sent email."
+                f"Handler: BOUNCE for {outbox_item['to_email']} (its person is no "
+                "longer in People) — the address won't be emailed again."
             )
 
         bounces = await self.state.increment_setting(BOUNCE_COUNT_KEY)
@@ -1362,7 +1382,7 @@ class Handler:
         await self.state.log_action(
             action_type="bounce",
             agent="handler",
-            details={"prospect": prospect.email if prospect else "unknown",
+            details={"prospect": prospect.email if prospect else outbox_item["to_email"],
                      "bounces": bounces, "total_sent": total_sent},
         )
 
