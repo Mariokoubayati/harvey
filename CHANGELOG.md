@@ -9,6 +9,13 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **One dropped connection or Gmail server error no longer holds sending.**
+  A Gmail inbox read gave up on the first network error or 5xx answer for any
+  single message, so the whole read failed and every queued email waited a
+  cycle. Reads now wait 5, 20 and 40 seconds and ask again, as they already
+  did for a rate limit; a send is still never repeated, and the optional read
+  after a send doesn't wait. The log names the error's type, since a
+  timeout's own message is empty.
 - **An SMTP inbox that can't log in to IMAP holds sending instead of reading
   as empty.** A refused IMAP login (a Gmail account that wants an app
   password, a changed password) was logged and then reported as "no new
