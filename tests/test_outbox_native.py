@@ -17,6 +17,8 @@ from sellbird.integrations.mail_provider import (
     InboundMessage,
     MailProvider,
     SendResult,
+    bounced_addresses,
+    is_delay_notice,
     looks_like_bounce,
 )
 
@@ -441,6 +443,84 @@ async def test_bounce_marks_invalid_and_kill_switch(state):
     assert prospect.email_status == "invalid"
     # 1 bounce / 11 sent = 9% > 5% threshold with >= 10 sends → kill switch
     assert await state.get_setting("sending_paused") != ""
+
+
+async def _eleven_sent(state, pid, to_email="jane@acme.com"):
+    """Eleven sent emails to one address: past the kill switch's minimum."""
+    for i in range(11):
+        oid = await state.add_outbox_item(
+            prospect_id=pid, to_email=to_email, subject="s", body="b",
+            send_at=_now_iso(), status="approved", campaign_id=f"c{i}", step=1,
+        )
+        await state.update_outbox_item(oid, status="sent", message_id=f"<sent{i}@x>",
+                                       sent_at=_now_iso())
+
+
+def test_delay_notices_are_not_failures():
+    assert is_delay_notice("Delivery Status Notification (Delay)")
+    assert is_delay_notice("Delivery delayed: hello")
+    assert is_delay_notice("Delivery Status Notification",
+                           "** Delivery incomplete ** There was a temporary problem")
+    assert not is_delay_notice("Delivery Status Notification (Failure)")
+    assert not is_delay_notice("Undeliverable: hello")
+
+
+def test_bounced_addresses_reads_header_and_text():
+    msg = InboundMessage(
+        provider_id="b", from_email="mailer-daemon@example.net",
+        body="Your message wasn't delivered to Jane@Acme.com because the address "
+             "couldn't be found.",
+        headers={"X-Failed-Recipients": "ops@example.org"},
+    )
+    assert bounced_addresses(msg) == ["ops@example.org", "jane@acme.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_notice_about_mail_sellbird_never_sent_is_not_a_bounce(state):
+    pid = await seed_prospect(state, status="contacted")
+    await _eleven_sent(state, pid)
+    provider = FakeProvider()
+    provider.inbound = [
+        # A warmup email to a stranger failed: nothing Sellbird sent.
+        InboundMessage(
+            provider_id="w1", from_email="mailer-daemon@googlemail.com",
+            subject="Delivery Status Notification (Failure)",
+            body="Your message wasn't delivered to someone@warmup.example.",
+            in_reply_to="<warmup1@example.net>", is_bounce=True,
+        ),
+        # A "still trying" notice for an address Sellbird did email.
+        InboundMessage(
+            provider_id="w2", from_email="mailer-daemon@googlemail.com",
+            subject="Delivery Status Notification (Delay)",
+            body="** Delivery incomplete ** Gmail will retry delivering to jane@acme.com.",
+            in_reply_to="<sent0@x>", is_bounce=True,
+        ),
+    ]
+    handler = make_handler(state, provider)
+    await handler._run_native()
+
+    assert int(await state.get_setting("bounce_count") or 0) == 0
+    assert not await state.get_setting("sending_paused")
+    assert (await state.get_prospect(pid)).email_status != "invalid"
+
+
+@pytest.mark.asyncio
+async def test_a_bounce_is_matched_by_address_when_in_reply_to_misses(state):
+    pid = await seed_prospect(state, status="contacted")
+    await _eleven_sent(state, pid)
+    provider = FakeProvider()
+    provider.inbound = [InboundMessage(
+        provider_id="b2", from_email="mailer-daemon@googlemail.com",
+        subject="Delivery Status Notification (Failure)",
+        body="Address not found. Your message wasn't delivered to jane@acme.com.",
+        in_reply_to="<an-id-sellbird-never-stored@example.net>", is_bounce=True,
+    )]
+    handler = make_handler(state, provider)
+    await handler._run_native()
+
+    assert (await state.get_prospect(pid)).email_status == "invalid"
+    assert int(await state.get_setting("bounce_count") or 0) == 1
+    assert await state.get_setting("sending_paused")
 
 
 @pytest.mark.asyncio

@@ -182,6 +182,43 @@ def looks_like_bounce(from_email: str, subject: str) -> bool:
     return any(m in f for m in BOUNCE_SENDERS) or any(m in s for m in BOUNCE_SUBJECTS)
 
 
+_DELAY_SUBJECT_RE = re.compile(r"\bdelay(?:ed)?\b|delivery incomplete", re.IGNORECASE)
+_FAILED_SUBJECT_RE = re.compile(r"failure|failed|undeliverable|not delivered|returned", re.IGNORECASE)
+
+
+def is_delay_notice(subject: str, body: str = "") -> bool:
+    """A "still trying" notice: the mail server will retry, nothing failed.
+
+    Gmail sends "Delivery Status Notification (Delay)" ("** Delivery
+    incomplete **"), Outlook "Delivery delayed". A failure notice later
+    follows if the retries run out, and that one is the bounce.
+    """
+    s = subject or ""
+    if _FAILED_SUBJECT_RE.search(s):
+        return False
+    if _DELAY_SUBJECT_RE.search(s):
+        return True
+    head = (body or "")[:400].lower()
+    return "delivery incomplete" in head or "will retry" in head
+
+
+_ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def bounced_addresses(msg: "InboundMessage") -> list[str]:
+    """Addresses a bounce notice names, lowercased, for matching it to a
+    sent email when its In-Reply-To doesn't: the X-Failed-Recipients header
+    first, then any address in the notice's text."""
+    found: list[str] = []
+    headers = {str(k).lower(): v for k, v in (msg.headers or {}).items()}
+    for text in (str(headers.get("x-failed-recipients", "")), msg.body or ""):
+        for addr in _ADDRESS_RE.findall(text):
+            addr = addr.strip(".'").lower()
+            if addr not in found:
+                found.append(addr)
+    return found
+
+
 class MailProvider(ABC):
     """A mailbox Sellbird can send from and read replies out of."""
 

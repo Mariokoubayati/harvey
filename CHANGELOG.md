@@ -24,6 +24,14 @@ minor versions can still change behaviour.
   and Microsoft readers do: sending is held, Today and `sellbird status` show
   "couldn't read your inbox" with the inbox, the reason and the fix, and every
   failing inbox is named rather than only the last one.
+- **Only bounces of email Sellbird sent count toward the bounce rate.** Every
+  delivery notice in a connected inbox counted, so a warmup service's failed
+  emails, DMARC reports and "still trying" delay notices paused all sending
+  for nothing, day after day. A delay notice is no longer a bounce, and a
+  failure notice counts only when it is about an email Sellbird sent: matched
+  by its In-Reply-To as before, or now also by the failed address it names,
+  which catches real bounces the In-Reply-To missed. Anything else is logged
+  as `bounce_ignored` and left alone.
 - **Drafts held by an unread inbox no longer stop prospecting and writing.**
   While sending was held because replies couldn't be read, ready drafts still
   made `send_campaign` the cycle's job, which deployed nothing, so the Scout
