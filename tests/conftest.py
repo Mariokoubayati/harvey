@@ -67,3 +67,16 @@ def _no_home_seeding(monkeypatch):
     import sellbird.home
 
     monkeypatch.setattr(sellbird.home, "seed_home", lambda home, source: [])
+
+
+# Gmail reads wait 5, 20 and 40 seconds before asking again after a rate
+# limit, a server error or a dropped connection. Tests that feed it those
+# answers on purpose would really wait, so the wait returns at once here;
+# tests that check the waits replace it with their own recorder.
+@pytest.fixture(autouse=True)
+def _no_gmail_retry_waits(monkeypatch):
+    import sellbird.integrations.gmail as gmail
+
+    async def no_wait(seconds):
+        return None
+    monkeypatch.setattr(gmail, "_sleep", no_wait)

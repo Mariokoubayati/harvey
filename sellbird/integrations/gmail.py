@@ -217,13 +217,16 @@ class GmailProvider(MailProvider):
         return self._access_token or None
 
     async def _request(
-        self, method: str, path: str, *, sending: bool = False, not_found=None, **kwargs
+        self, method: str, path: str, *, sending: bool = False, not_found=None,
+        retry: bool = True, **kwargs
     ):
         token = await self._token()
         if not token:
             return None
         headers = {"Authorization": f"Bearer {token}"}
-        waits = () if sending else RATE_LIMIT_WAITS
+        # A send is never repeated; an optional read (retry=False) isn't
+        # worth waiting a minute for.
+        waits = RATE_LIMIT_WAITS if retry and not sending else ()
         for attempt in range(len(waits) + 1):
             try:
                 async with self._client() as client:
@@ -231,13 +234,28 @@ class GmailProvider(MailProvider):
                         method, f"{API_BASE}{path}", headers=headers, **kwargs
                     )
             except httpx.HTTPError as e:
-                logger.error(f"Gmail request failed ({path}): {e}")
+                # Name the error's type: a timeout's own text is empty.
+                problem = f"{type(e).__name__}: {e}".rstrip(": ")
                 if sending:
+                    logger.error(f"Gmail request failed ({path}): {problem}")
                     # The request may have reached Gmail before the connection failed.
                     raise RuntimeError("Gmail send outcome is unknown") from e
+                if attempt < len(waits):
+                    # A read is safe to ask again; one dropped connection
+                    # shouldn't fail the whole inbox read and hold sending.
+                    logger.warning(f"Gmail request failed ({path}): {problem}; "
+                                   f"waiting {waits[attempt]}s before reading again.")
+                    await _sleep(waits[attempt])
+                    continue
+                logger.error(f"Gmail request failed ({path}): {problem}")
                 return None
             if attempt < len(waits) and _rate_limited(resp):
                 logger.warning(f"Gmail asked Sellbird to slow down ({resp.status_code}); "
+                               f"waiting {waits[attempt]}s before reading again.")
+                await _sleep(waits[attempt])
+                continue
+            if attempt < len(waits) and resp.status_code >= 500:
+                logger.warning(f"Gmail had a server error ({resp.status_code}) on {path}; "
                                f"waiting {waits[attempt]}s before reading again.")
                 await _sleep(waits[attempt])
                 continue
@@ -305,6 +323,7 @@ class GmailProvider(MailProvider):
                 meta = await self._request(
                     "GET", f"/messages/{gmail_id}",
                     params={"format": "metadata", "metadataHeaders": "Message-ID"},
+                    retry=False,
                 )
             except Exception:
                 # Sending already succeeded; optional metadata cannot undo it.

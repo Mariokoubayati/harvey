@@ -259,3 +259,69 @@ async def test_a_send_is_never_repeated(monkeypatch):
     p, calls, waits = _replaying(monkeypatch, [(429, '{}')])
     assert await p._request('POST', '/messages/send', sending=True, json={}) is None
     assert len(calls) == 1 and waits == []
+
+
+# ── A dropped connection or a Gmail server error is retried on reads ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', [500, 503])
+async def test_a_server_error_is_waited_out_and_the_read_retried(monkeypatch, status):
+    p, calls, waits = _replaying(monkeypatch, [(status, '{}'), (200, '{"historyId": "7"}')])
+    assert await p._request('GET', '/profile') == {'historyId': '7'}
+    assert len(calls) == 2 and waits == [5]
+
+
+def _failing_then(monkeypatch, failures, answer):
+    """A provider whose first ``failures`` HTTP calls drop the connection."""
+    import httpx
+    import sellbird.integrations.gmail as gmail
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) <= failures:
+            raise httpx.ReadTimeout('', request=request)
+        return httpx.Response(200, text=answer)
+
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(gmail.httpx, 'AsyncClient', lambda **kwargs: client(transport=transport, **kwargs))
+    waits = []
+
+    async def no_wait(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(gmail, '_sleep', no_wait)
+    p = GmailProvider(SimpleNamespace(), SimpleNamespace())
+    p._token = AsyncMock(return_value='synthetic-token')
+    return p, calls, waits
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_connection_is_retried_on_a_read(monkeypatch):
+    p, calls, waits = _failing_then(monkeypatch, 2, '{"historyId": "7"}')
+    assert await p._request('GET', '/profile') == {'historyId': '7'}
+    assert len(calls) == 3 and waits == [5, 20]
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_keeps_dropping_still_fails_the_read(monkeypatch):
+    p, calls, waits = _failing_then(monkeypatch, 99, '{}')
+    assert await p._request('GET', '/profile') is None
+    assert len(calls) == 4 and waits == [5, 20, 40]
+
+
+@pytest.mark.asyncio
+async def test_a_send_whose_connection_drops_is_never_repeated(monkeypatch):
+    p, calls, waits = _failing_then(monkeypatch, 99, '{}')
+    with pytest.raises(RuntimeError, match='outcome is unknown'):
+        await p._request('POST', '/messages/send', sending=True, json={})
+    assert len(calls) == 1 and waits == []
+
+
+@pytest.mark.asyncio
+async def test_a_send_with_a_server_error_is_never_repeated(monkeypatch):
+    p, calls, waits = _replaying(monkeypatch, [(503, '{}')])
+    with pytest.raises(RuntimeError, match='outcome is unknown'):
+        await p._request('POST', '/messages/send', sending=True, json={})
+    assert len(calls) == 1 and waits == []
