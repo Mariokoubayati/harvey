@@ -9,8 +9,10 @@ a Google Workspace account with an app password, or self-hosted mail.
     SMTP_USERNAME=        IMAP_USERNAME=   (defaults to SMTP_USERNAME)
     SMTP_PASSWORD=        IMAP_PASSWORD=   (defaults to SMTP_PASSWORD)
 
-Sends as the configured persona (name + email). IMAP polling fetches
-UNSEEN inbox messages and marks them seen after retrieval.
+Sends as the configured persona (name + email). IMAP polling reads the last
+week of the inbox whether or not a message was opened (a reply the owner
+read first still stops its follow-ups), downloads only messages it hasn't
+seen, and never changes what is read or unread.
 """
 
 import asyncio
@@ -18,7 +20,9 @@ import email
 import email.policy
 import imaplib
 import logging
+import re
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, parseaddr
 
@@ -48,6 +52,24 @@ _DEFINITE_SMTP_ERRORS = (
     aiosmtplib.SMTPNotSupported, aiosmtplib.SMTPRecipientsRefused,
     aiosmtplib.SMTPSenderRefused, aiosmtplib.SMTPDataError,
 )
+
+
+# How far back each read looks, like the Gmail reader's full read. The
+# Handler's dedup skips what it already handled, so reading a message twice
+# is harmless; missing one is not.
+READ_WINDOW_DAYS = 7
+# UIDs per FETCH command, so a busy inbox's first read isn't one huge request.
+_FETCH_BATCH = 100
+# Bytes downloaded per message at most: a reply's text comes first, and a
+# large attachment shouldn't stall the read the whole send cycle waits on.
+_MAX_BYTES = 1_048_576
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_UID_RE = re.compile(rb"\bUID (\d+)")
+
+
+def _imap_date(when: datetime) -> str:
+    """An IMAP SEARCH date (01-Dec-2026), whatever the machine's locale."""
+    return f"{when.day:02d}-{_MONTHS[when.month - 1]}-{when.year}"
 
 
 class ImapReadError(Exception):
@@ -97,6 +119,11 @@ class SmtpImapProvider(MailProvider):
     def __init__(self, config, env, *, identity: MailIdentity | None = None,
                  smtp: SmtpSettings | None = None):
         self.config = config
+        # Messages already downloaded, by IMAP UID (None: not one we can use),
+        # for the mailbox's current UIDVALIDITY. A message never changes, so
+        # each read only downloads what's new. Memory only.
+        self._read_cache: dict[str, InboundMessage | None] = {}
+        self._uidvalidity: str | None = None
         # Settable: a mailbox transport points it at the inbox it sends from.
         self.identity = identity or identity_from_config(config)
         if smtp is not None:  # another inbox: its own settings, not the .env's
@@ -165,7 +192,7 @@ class SmtpImapProvider(MailProvider):
     async def get_replies(self, limit: int = 50) -> list[InboundMessage]:
         loop = asyncio.get_event_loop()
         try:
-            return await loop.run_in_executor(None, self._fetch_unseen, limit)
+            return await loop.run_in_executor(None, self._fetch_recent)
         except ImapReadError:
             raise
         except Exception as e:
@@ -173,29 +200,61 @@ class SmtpImapProvider(MailProvider):
             logger.error(f"IMAP fetch failed: {problem}")
             raise ImapReadError(problem) from e
 
-    def _fetch_unseen(self, limit: int) -> list[InboundMessage]:
-        out: list[InboundMessage] = []
+    def _fetch_recent(self) -> list[InboundMessage]:
+        """Every inbox message from the last READ_WINDOW_DAYS, oldest first.
+
+        Read or unread doesn't matter: searching by date instead of UNSEEN
+        means a reply the owner opened before this read is still seen. The
+        mailbox is opened read-only and bodies are PEEKed, so nothing is
+        marked read. Only messages not downloaded before are fetched.
+        """
         conn = imaplib.IMAP4_SSL(self.imap_host, self.imap_port)
         try:
             conn.login(self.imap_user, self.imap_pass)
-            conn.select("INBOX")
-            status, data = conn.search(None, "UNSEEN")
+            status, _ = conn.select("INBOX", readonly=True)
             if status != "OK":
-                raise ImapReadError(f"IMAP search for new mail failed ({status}).")
-            ids = data[0].split()[-limit:]
-            for msg_id in ids:
-                status, parts = conn.fetch(msg_id, "(RFC822)")
-                if status != "OK" or not parts or not isinstance(parts[0], tuple):
-                    continue
-                parsed = self._parse_rfc822(parts[0][1])
-                if parsed:
-                    out.append(parsed)
+                raise ImapReadError(f"IMAP couldn't open the inbox ({status}).")
+            validity = self._mailbox_validity(conn)
+            if validity != self._uidvalidity:   # UIDs were renumbered: start over
+                self._read_cache.clear()
+                self._uidvalidity = validity
+            since = _imap_date(datetime.now(timezone.utc) - timedelta(days=READ_WINDOW_DAYS))
+            status, data = conn.uid("SEARCH", None, "SINCE", since)
+            if status != "OK":
+                raise ImapReadError(f"IMAP search for recent mail failed ({status}).")
+            uids = [u.decode() for u in ((data or [b""])[0] or b"").split()]
+            new = [u for u in uids if u not in self._read_cache]
+            for start in range(0, len(new), _FETCH_BATCH):
+                batch = new[start:start + _FETCH_BATCH]
+                status, parts = conn.uid("FETCH", ",".join(batch), f"(UID BODY.PEEK[]<0.{_MAX_BYTES}>)")
+                if status != "OK":
+                    raise ImapReadError(f"IMAP couldn't download new mail ({status}).")
+                for part in parts or ():
+                    if not isinstance(part, tuple):
+                        continue
+                    m = _UID_RE.search(part[0])
+                    if m:
+                        self._read_cache[m.group(1).decode()] = self._parse_rfc822(part[1])
+            # Forget what fell out of the window; a UID the server didn't
+            # return stays uncached and is tried again on the next read.
+            keep = set(uids)
+            for uid in [u for u in self._read_cache if u not in keep]:
+                del self._read_cache[uid]
+            return [self._read_cache[u] for u in uids if self._read_cache.get(u)]
         finally:
             try:
                 conn.logout()
             except Exception:
                 pass
-        return out
+
+    @staticmethod
+    def _mailbox_validity(conn) -> str | None:
+        try:
+            _, data = conn.response("UIDVALIDITY")
+        except Exception:
+            return None
+        value = (data or [None])[0]
+        return value.decode() if isinstance(value, bytes) else value
 
     @staticmethod
     def _parse_rfc822(raw: bytes) -> InboundMessage | None:
