@@ -9,6 +9,12 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **An SMTP/IMAP inbox sees a reply even after you opened it.** The IMAP
+  reader asked only for unread mail and marked what it read as read, so a
+  reply the owner opened first was never seen: its follow-ups kept going and
+  no answer was drafted. It now reads the last week of the inbox by date,
+  like the Gmail reader, downloads only messages it hasn't seen (at most
+  1 MB each), and opens the inbox read-only, so nothing is marked read.
 - **One dropped connection or Gmail server error no longer holds sending.**
   A Gmail inbox read gave up on the first network error or 5xx answer for any
   single message, so the whole read failed and every queued email waited a
